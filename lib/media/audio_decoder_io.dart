@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'android_media.dart';
+import '../services/ffmpeg_locator.dart';
 import 'decoded_audio.dart';
 import 'loaded_media.dart';
 
@@ -25,7 +26,7 @@ Future<DecodedAudio> decodeAudioFromMedia(LoadedMedia media) async {
   ProcessResult result;
   try {
     result = await Process.run(
-      'ffmpeg',
+      resolveFfmpeg(),
       <String>[
         '-v',
         'error',

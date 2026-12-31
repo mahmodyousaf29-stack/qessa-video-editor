@@ -1,0 +1,71 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-release.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Bundle ffmpeg
+        shell: pwsh
+        run: |
+          $url = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-src
+          $exe = Get-ChildItem -Path ffmpeg-src -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { throw 'ffmpeg.exe not found in the archive' }
+          $release = 'build\windows\x64\runner\Release'
+          Copy-Item $exe.FullName (Join-Path $release 'ffmpeg.exe')
+          $lic = Get-ChildItem -Path ffmpeg-src -Recurse -Filter LICENSE | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName (Join-Path $release 'FFMPEG-LICENSE.txt') }
+          $notice = @(
+            'قصّة for Windows',
+            '',
+            'This folder contains ffmpeg.exe, downloaded from',
+            'https://www.gyan.dev/ffmpeg/builds/ (essentials build, GPL).',
+            'ffmpeg is a separate program, licensed under the GPL: see FFMPEG-LICENSE.txt.',
+            'Its source code is available at https://ffmpeg.org/download.html and',
+            'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip (source link on that page).',
+            'قصّة itself is not GPL; it calls ffmpeg as a separate process.',
+            '',
+            'First run: Windows may warn that the publisher is unknown. Choose "More info"',
+            'then "Run anyway". The build is not code-signed.'
+          )
+          Set-Content -Path (Join-Path $release 'README-FFMPEG.txt') -Value $notice -Encoding UTF8
+          Get-ChildItem $release | Select-Object Name, Length
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'build\windows\x64\runner\Release\*' -DestinationPath 'qessa-windows-1.2.0.zip' -Force
+          Get-Item qessa-windows-1.2.0.zip | Select-Object Name, Length
+
+      - name: Publish to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.2.0
+          name: 'قصّة 1.2.0'
+          files: qessa-windows-1.2.0.zip
+          fail_on_unmatched_files: true

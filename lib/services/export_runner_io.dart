@@ -5,6 +5,7 @@ import 'dart:io';
 import '../media/android_media.dart';
 import '../media/decoded_audio.dart';
 import 'export_plan.dart';
+import 'ffmpeg_locator.dart';
 import 'export_result.dart';
 
 export 'export_result.dart';
@@ -76,7 +77,7 @@ Future<ExportResult> runExport({
   final Process process;
   try {
     process = await Process.start(
-      'ffmpeg',
+      resolveFfmpeg(),
       plan.ffmpegArgs(inputPath: inputPath, outputPath: outputPath),
     );
   } on ProcessException {
