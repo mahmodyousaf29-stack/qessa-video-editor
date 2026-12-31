@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../media/android_media.dart';
+import '../media/decoded_audio.dart';
 import 'export_plan.dart';
 import 'export_result.dart';
 
@@ -28,6 +30,27 @@ Future<ExportResult> runExport({
       ok: false,
       message: 'ملف الفيديو الأصلي مش موجود على الجهاز: $inputPath',
     );
+  }
+
+  // Android has no ffmpeg: cut with MediaMuxer instead.
+  if (Platform.isAndroid) {
+    try {
+      final cut = await cutOnAndroid(
+        path: inputPath,
+        segments: plan.segments
+            .map((s) => (startSec: s.sourceStartSec, endSec: s.sourceEndSec))
+            .toList(),
+        fileName: outputName,
+      );
+      onProgress?.call(1.0);
+      return ExportResult(
+        ok: true,
+        message: 'تم حفظ الفيديو في ${cut.path}',
+        outputPath: cut.path,
+      );
+    } on AudioDecodeException catch (e) {
+      return ExportResult(ok: false, message: e.message);
+    }
   }
 
   final dir = source.parent.path;

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'android_media.dart';
 import 'decoded_audio.dart';
 import 'loaded_media.dart';
 
@@ -13,6 +14,11 @@ Future<DecodedAudio> decodeAudioFromMedia(LoadedMedia media) async {
   final path = media.filePath;
   if (path == null || path.isEmpty) {
     throw const AudioDecodeException('مسار الفيديو مش موجود.');
+  }
+
+  // Android has no ffmpeg: use its own decoder instead.
+  if (Platform.isAndroid) {
+    return decodeAudioOnAndroid(path);
   }
 
   const sampleRate = 16000;
