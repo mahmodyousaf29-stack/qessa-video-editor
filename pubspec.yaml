@@ -30,11 +30,20 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.1.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+  # Official Flutter Material library (published by flutter.dev). Flutter 3.47+
+  # deprecates package:flutter/material.dart in favour of this package.
+  material_ui: ^1.14.0
+  # Real media playback (web + Windows desktop).
+  video_player: ^2.14.1
+  video_player_win: ^3.3.2
+  # Picking a video file from disk (web + Windows desktop).
+  file_selector: ^1.1.0
+  # Web-only: Web Audio API for decoding audio to PCM (silence detection).
+  web: ^1.1.2
 
 dev_dependencies:
   flutter_test:

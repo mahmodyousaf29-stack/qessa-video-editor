@@ -1,7 +1,17 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:video_player/video_player.dart';
+
+import '../media/audio_decoder.dart';
+import '../media/loaded_media.dart';
+import '../media/media_loader.dart';
+import '../media/player_factory.dart';
 import '../models/editor_models.dart';
 import '../services/ai_command_engine.dart';
+import '../services/export_plan.dart';
+import '../services/export_runner.dart';
+import '../services/silence_detector.dart';
 
 class EditorController extends ChangeNotifier {
   EditorController() {
@@ -19,11 +29,21 @@ class EditorController extends ChangeNotifier {
   double _currentTimeSec = 0.0;
   bool _isPlaying = false;
   Timer? _playTimer;
+  Timer? _syncTimer;
   double _pixelsPerSecond = 38.0;
   String? _selectedClipId;
 
   bool _isExporting = false;
   double _exportProgress = 0.0;
+
+  // ---- Media state -------------------------------------------------------
+  VideoPlayerController? _player;
+  LoadedMedia? _media;
+  SilenceAnalysis? _analysis;
+  String? _mediaError;
+  String? _analysisError;
+  bool _isAnalyzing = false;
+  bool _hasAudioTrack = false;
 
   List<VideoProject> get projects => List.unmodifiable(_projects);
   VideoProject? get activeProject => _activeProject;
@@ -37,12 +57,30 @@ class EditorController extends ChangeNotifier {
   bool get isExporting => _isExporting;
   double get exportProgress => _exportProgress;
 
+  VideoPlayerController? get videoPlayer => _player;
+  LoadedMedia? get media => _media;
+  SilenceAnalysis? get analysis => _analysis;
+  String? get mediaError => _mediaError;
+  String? get analysisError => _analysisError;
+  bool get isAnalyzing => _isAnalyzing;
+  bool get hasAudioTrack => _hasAudioTrack;
+  bool get hasVideo =>
+      _player != null && _player!.value.isInitialized && _media != null;
+
   TimelineClip? get selectedClip {
     if (_activeProject == null || _selectedClipId == null) return null;
     for (final c in _activeProject!.clips) {
       if (c.id == _selectedClipId) return c;
     }
     return null;
+  }
+
+  List<TimelineClip> _videoClipsOf(VideoProject project) {
+    final clips = project.clips
+        .where((c) => c.trackType == TrackType.video)
+        .toList()
+      ..sort((a, b) => a.startSec.compareTo(b.startSec));
+    return clips;
   }
 
   void _initSampleProjects() {
@@ -112,6 +150,158 @@ class EditorController extends ChangeNotifier {
     ]);
   }
 
+  // ---- Import ------------------------------------------------------------
+
+  /// Opens the file picker, then loads the chosen video for real.
+  Future<void> importVideo() async {
+    final picked = await pickVideoFile();
+    if (picked == null) return;
+    await openMedia(picked);
+  }
+
+  /// Loads [picked] into the player, creates a project sized to its real
+  /// duration, and starts the audio analysis.
+  Future<void> openMedia(LoadedMedia picked) async {
+    pause();
+    _mediaError = null;
+    _analysis = null;
+    _analysisError = null;
+    _hasAudioTrack = false;
+    _media = picked;
+    notifyListeners();
+
+    await _disposePlayer();
+
+    final player = createVideoController(picked);
+    _player = player;
+    player.addListener(_onPlayerChanged);
+
+    try {
+      await player.initialize();
+    } catch (e) {
+      _mediaError = 'مقدرتش أفتح الفيديو ده: $e';
+      notifyListeners();
+      return;
+    }
+
+    final durationSec = player.value.duration.inMilliseconds / 1000.0;
+    if (durationSec <= 0) {
+      _mediaError = 'الملف مفتوح لكن مدته صفر — يمكن يكون تالف.';
+      notifyListeners();
+      return;
+    }
+
+    final project = VideoProject(
+      id: 'proj_${DateTime.now().millisecondsSinceEpoch}',
+      title: picked.name,
+      aspectRatio: _ratioFor(player.value.aspectRatio),
+      updatedAt: DateTime.now(),
+      sourceFilePath: picked.filePath ?? picked.name,
+      clips: [
+        TimelineClip(
+          id: 'src_${DateTime.now().millisecondsSinceEpoch}',
+          title: picked.name,
+          trackType: TrackType.video,
+          startSec: 0.0,
+          durationSec: durationSec,
+          sourceStartSec: 0.0,
+        ),
+      ],
+    );
+    _projects.insert(0, project);
+    openProject(project);
+    _postChat(
+      'فتحت الفيديو: ${picked.name} — مدته الحقيقية ${durationSec.toStringAsFixed(1)} ثانية. '
+      'ببدأ أحلل الصوت علشان ألاقي السكتات.',
+      isUser: false,
+    );
+    notifyListeners();
+
+    unawaited(analyzeSilences());
+  }
+
+  AspectRatioPreset _ratioFor(double videoRatio) {
+    if (videoRatio <= 0) return AspectRatioPreset.vertical9x16;
+    AspectRatioPreset best = AspectRatioPreset.values.first;
+    var bestDelta = double.infinity;
+    for (final preset in AspectRatioPreset.values) {
+      final delta = (preset.ratio - videoRatio).abs();
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = preset;
+      }
+    }
+    return best;
+  }
+
+  Future<void> _disposePlayer() async {
+    final player = _player;
+    _player = null;
+    if (player != null) {
+      player.removeListener(_onPlayerChanged);
+      await player.dispose();
+    }
+  }
+
+  void _onPlayerChanged() {
+    if (_isPlaying) {
+      _syncFromPlayer();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  // ---- Audio analysis ----------------------------------------------------
+
+  /// Decodes the imported file's audio and finds the real silences in it.
+  Future<void> analyzeSilences({bool announce = true}) async {
+    final picked = _media;
+    if (picked == null) {
+      if (announce) {
+        _postChat('استورد فيديو الأول علشان أقدر أحلل الصوت.', isUser: false);
+      }
+      return;
+    }
+    if (_isAnalyzing) return;
+
+    _isAnalyzing = true;
+    _analysisError = null;
+    notifyListeners();
+
+    try {
+      final audio = await decodeAudioFromMedia(picked);
+      final result = SilenceDetector.analyze(audio.samples, audio.sampleRate);
+      _analysis = result;
+      _hasAudioTrack = true;
+      if (announce) {
+        _postChat(
+          result.silences.isEmpty
+              ? 'حللت الصوت (${result.totalDurationSec.toStringAsFixed(1)} ثانية): '
+                  'مفيش سكتات أطول من 0.35 ثانية.'
+              : 'حللت الصوت: لقيت ${result.silences.length} سكتة '
+                  'بمجموع ${result.silenceDurationSec.toStringAsFixed(1)} ثانية. '
+                  'اكتب "شيل السكتات" وأنا أقصها من التايم لاين.',
+          isUser: false,
+        );
+      }
+    } on AudioDecodeException catch (e) {
+      _analysisError = e.message;
+      if (announce) {
+        _postChat('تحليل الصوت مش متاح: ${e.message}', isUser: false);
+      }
+    } catch (e) {
+      _analysisError = 'تحليل الصوت فشل: $e';
+      if (announce) {
+        _postChat(_analysisError!, isUser: false);
+      }
+    } finally {
+      _isAnalyzing = false;
+      notifyListeners();
+    }
+  }
+
+  // ---- Projects ----------------------------------------------------------
+
   VideoProject createNewProject({
     required String title,
     AspectRatioPreset aspectRatio = AspectRatioPreset.vertical9x16,
@@ -123,30 +313,7 @@ class EditorController extends ChangeNotifier {
       aspectRatio: aspectRatio,
       updatedAt: DateTime.now(),
       sourceFilePath: sourceFilePath,
-      clips: [
-        TimelineClip(
-          id: 'v_${DateTime.now().millisecondsSinceEpoch}',
-          title: 'المقطع الأساسي',
-          trackType: TrackType.video,
-          startSec: 0.0,
-          durationSec: 6.0,
-        ),
-        TimelineClip(
-          id: 'sil_${DateTime.now().millisecondsSinceEpoch + 1}',
-          title: 'سكتة (صمت)',
-          trackType: TrackType.video,
-          startSec: 6.0,
-          durationSec: 1.5,
-          isSilence: true,
-        ),
-        TimelineClip(
-          id: 'v2_${DateTime.now().millisecondsSinceEpoch + 2}',
-          title: 'الجزء الثاني',
-          trackType: TrackType.video,
-          startSec: 7.5,
-          durationSec: 5.5,
-        ),
-      ],
+      clips: const [],
     );
     _projects.insert(0, project);
     openProject(project);
@@ -166,8 +333,10 @@ class EditorController extends ChangeNotifier {
         ChatMessage(
           id: 'welcome',
           isUser: false,
-          text:
-              'أهلاً بك في **قصة**! كل الأدوات والذكاء الاصطناعي مجانية 100% هنا.\nاكتب لي التعديل اللي عايزه (مثلاً: "شيل السكتات وضيف كابشن") أو اختار من الأزرار السريعة بالأسفل.',
+          text: project.sourceFilePath == null
+              ? 'أهلاً بك في **قصة**! المشروع ده تجريبي من غير فيديو — استورد فيديو من جهازك '
+                  'علشان تشوفه بيتشغل هنا ويتحلل صوته بجد.'
+              : 'المشروع مفتوح. اكتب التعديل اللي عايزه أو اختار من الأزرار السريعة.',
           timestamp: DateTime.now(),
         ),
       );
@@ -214,6 +383,8 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- Playback ----------------------------------------------------------
+
   void togglePlay() {
     if (_isPlaying) {
       pause();
@@ -223,19 +394,41 @@ class EditorController extends ChangeNotifier {
   }
 
   void play() {
-    if (_activeProject == null || _isPlaying) return;
+    final project = _activeProject;
+    if (project == null || _isPlaying) return;
     _isPlaying = true;
-    _playTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (_activeProject == null) {
-        pause();
-        return;
+
+    final player = _player;
+    if (player != null && player.value.isInitialized) {
+      if (_currentTimeSec >= project.totalDurationSec - 0.05) {
+        _currentTimeSec = 0;
+        final clips = _videoClipsOf(project);
+        final first = clips.isEmpty ? null : clips.first;
+        if (first != null) {
+          player.seekTo(Duration(milliseconds: (first.sourceStartSec * 1000).round()));
+        }
       }
-      _currentTimeSec += 0.05;
-      if (_currentTimeSec >= _activeProject!.totalDurationSec) {
-        _currentTimeSec = 0.0;
-      }
-      notifyListeners();
-    });
+      player.play();
+      _syncTimer?.cancel();
+      _syncTimer = Timer.periodic(
+        const Duration(milliseconds: 50),
+        (_) => _syncFromPlayer(),
+      );
+    } else {
+      // Sample project without media: only the playhead can move.
+      _playTimer?.cancel();
+      _playTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        if (_activeProject == null) {
+          pause();
+          return;
+        }
+        _currentTimeSec += 0.05;
+        if (_currentTimeSec >= _activeProject!.totalDurationSec) {
+          _currentTimeSec = 0.0;
+        }
+        notifyListeners();
+      });
+    }
     notifyListeners();
   }
 
@@ -243,12 +436,83 @@ class EditorController extends ChangeNotifier {
     _isPlaying = false;
     _playTimer?.cancel();
     _playTimer = null;
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    _player?.pause();
+    notifyListeners();
+  }
+
+  /// Drives the playhead from the player's real position and skips the parts of
+  /// the source that the edit cut out.
+  void _syncFromPlayer() {
+    final player = _player;
+    final project = _activeProject;
+    if (player == null || project == null || !player.value.isInitialized) return;
+
+    final videoClips = _videoClipsOf(project);
+    if (videoClips.isEmpty) return;
+
+    final pos = player.value.position.inMilliseconds / 1000.0;
+    TimelineClip? current;
+    for (final clip in videoClips) {
+      if (pos + 0.06 >= clip.sourceStartSec &&
+          pos < clip.sourceStartSec + clip.durationSec) {
+        current = clip;
+        break;
+      }
+    }
+
+    if (current == null) {
+      TimelineClip? next;
+      for (final clip in videoClips) {
+        if (clip.sourceStartSec > pos) {
+          next = clip;
+          break;
+        }
+      }
+      if (next != null) {
+        player.seekTo(Duration(milliseconds: (next.sourceStartSec * 1000).round()));
+      } else {
+        _currentTimeSec = project.totalDurationSec;
+        pause();
+      }
+      return;
+    }
+
+    final timelineTime = current.startSec + (pos - current.sourceStartSec);
+    _currentTimeSec = timelineTime.clamp(0.0, project.totalDurationSec);
+    if (_currentTimeSec >= project.totalDurationSec - 0.02) {
+      _currentTimeSec = project.totalDurationSec;
+      pause();
+      return;
+    }
     notifyListeners();
   }
 
   void seek(double sec) {
-    if (_activeProject == null) return;
-    _currentTimeSec = sec.clamp(0.0, _activeProject!.totalDurationSec);
+    final project = _activeProject;
+    if (project == null) return;
+    final target = sec.clamp(0.0, project.totalDurationSec);
+    _currentTimeSec = target;
+
+    final player = _player;
+    if (player != null && player.value.isInitialized) {
+      final videoClips = _videoClipsOf(project);
+      TimelineClip? hit;
+      for (final clip in videoClips) {
+        if (target >= clip.startSec && target < clip.startSec + clip.durationSec) {
+          hit = clip;
+          break;
+        }
+      }
+      hit ??= videoClips.isNotEmpty ? videoClips.last : null;
+      if (hit != null) {
+        final sourceTime = hit.sourceStartSec + (target - hit.startSec);
+        player.seekTo(
+          Duration(milliseconds: (sourceTime.clamp(0.0, 1e6) * 1000).round()),
+        );
+      }
+    }
     notifyListeners();
   }
 
@@ -274,7 +538,7 @@ class EditorController extends ChangeNotifier {
     if (_activeProject == null) return;
     final clips = List<TimelineClip>.from(_activeProject!.clips);
     final idx = clips.indexWhere((c) =>
-        (c.id == _selectedClipId || _selectedClipId == null) &&
+        c.trackType == TrackType.video &&
         _currentTimeSec > c.startSec + 0.2 &&
         _currentTimeSec < c.endSec - 0.2);
 
@@ -291,6 +555,7 @@ class EditorController extends ChangeNotifier {
       id: '${target.id}_split_${DateTime.now().millisecondsSinceEpoch}',
       startSec: _currentTimeSec,
       durationSec: secondDur,
+      sourceStartSec: target.sourceStartSec + firstDur,
       title: '${target.title} (2)',
     );
 
@@ -298,14 +563,38 @@ class EditorController extends ChangeNotifier {
     clips.insert(idx, firstHalf);
     clips.insert(idx + 1, secondHalf);
     _selectedClipId = secondHalf.id;
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
   void deleteSelectedClip() {
     if (_activeProject == null || _selectedClipId == null) return;
-    final clips = _activeProject!.clips.where((c) => c.id != _selectedClipId).toList();
+    final removed = _activeProject!.clips.where((c) => c.id == _selectedClipId).toList();
+    var clips = _activeProject!.clips.where((c) => c.id != _selectedClipId).toList();
+    // Keep the video track contiguous after a delete.
+    if (removed.isNotEmpty && removed.first.trackType == TrackType.video) {
+      clips = _rippleVideoTrack(clips);
+    }
     _selectedClipId = null;
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
+  }
+
+  List<TimelineClip> _rippleVideoTrack(List<TimelineClip> clips) {
+    final videos = clips.where((c) => c.trackType == TrackType.video).toList()
+      ..sort((a, b) => a.startSec.compareTo(b.startSec));
+    double cursor = 0.0;
+    final rebuilt = <TimelineClip>[];
+    for (final clip in videos) {
+      rebuilt.add(clip.copyWith(startSec: cursor));
+      cursor += clip.durationSec;
+    }
+    return [
+      ...rebuilt,
+      ...clips.where((c) => c.trackType != TrackType.video),
+    ];
   }
 
   void updateSelectedClip({
@@ -336,15 +625,20 @@ class EditorController extends ChangeNotifier {
         stabilized: stabilized,
       );
     }).toList();
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
   void applyFilterToAllVideos(String filterName) {
     if (_activeProject == null) return;
     final clips = _activeProject!.clips
-        .map((c) => c.trackType == TrackType.video ? c.copyWith(filterName: filterName) : c)
+        .map((c) =>
+            c.trackType == TrackType.video ? c.copyWith(filterName: filterName) : c)
         .toList();
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
   void applyTransitionToSelected(String transitionName) {
@@ -371,7 +665,9 @@ class EditorController extends ChangeNotifier {
     );
     final clips = [..._activeProject!.clips, newClip];
     _selectedClipId = id;
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
   void addMotionGraphic(String templateName) {
@@ -387,7 +683,9 @@ class EditorController extends ChangeNotifier {
     );
     final clips = [..._activeProject!.clips, newClip];
     _selectedClipId = id;
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
   void addAudioClip(String title) {
@@ -403,60 +701,119 @@ class EditorController extends ChangeNotifier {
     );
     final clips = [..._activeProject!.clips, newClip];
     _selectedClipId = id;
-    _commitProjectChange(_activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()));
+    _commitProjectChange(
+      _activeProject!.copyWith(clips: clips, updatedAt: DateTime.now()),
+    );
   }
 
-  void sendAiCommand(String prompt) {
-    if (_activeProject == null || prompt.trim().isEmpty) return;
+  void _postChat(String text, {required bool isUser, List<String> actions = const []}) {
     _chatMessages.add(
       ChatMessage(
-        id: 'u_${DateTime.now().millisecondsSinceEpoch}',
-        isUser: true,
-        text: prompt.trim(),
+        id: 'msg_${DateTime.now().microsecondsSinceEpoch}',
+        isUser: isUser,
+        text: text,
         timestamp: DateTime.now(),
+        appliedActions: actions,
       ),
     );
+  }
 
-    final result = AiCommandEngine.executeCommand(_activeProject!, prompt);
+  /// Runs one typed command. Commands that need audio analysis get it first, so
+  /// they act on the real file instead of on a flag.
+  Future<void> sendAiCommand(String prompt) async {
+    final project = _activeProject;
+    final trimmed = prompt.trim();
+    if (project == null || trimmed.isEmpty) return;
+
+    _postChat(trimmed, isUser: true);
+    notifyListeners();
+
+    final lower = trimmed.toLowerCase();
+    final needsAudio = ['سكت', 'صمت', 'فراغ', 'silence', 'pause']
+        .any((k) => lower.contains(k));
+    if (needsAudio && _analysis == null && _media != null) {
+      await analyzeSilences(announce: false);
+    }
+
+    final result = AiCommandEngine.executeCommand(
+      _activeProject!,
+      trimmed,
+      audioAnalysis: _analysis,
+    );
     if (result.appliedActions.isNotEmpty) {
       _commitProjectChange(result.updatedProject);
     }
-
-    _chatMessages.add(
-      ChatMessage(
-        id: 'ai_${DateTime.now().millisecondsSinceEpoch + 1}',
-        isUser: false,
-        text: result.replyText,
-        timestamp: DateTime.now(),
-        appliedActions: result.appliedActions,
-      ),
+    _postChat(
+      result.replyText,
+      isUser: false,
+      actions: result.appliedActions,
     );
     notifyListeners();
   }
 
-  Future<void> startLocalExport({
-    required String resolution,
-    required int fps,
-    required String format,
-  }) async {
-    if (_isExporting) return;
+  // ---- Export ------------------------------------------------------------
+
+  ExportPlan buildExportPlan({int fps = 30}) {
+    final project = _activeProject;
+    final picked = _media;
+    final clips = project == null ? <TimelineClip>[] : _videoClipsOf(project);
+    final ranges = clips
+        .map((c) => (start: c.sourceStartSec, end: c.sourceStartSec + c.durationSec))
+        .toList();
+    return ExportPlan.fromRanges(
+      ranges,
+      sourceName: picked?.filePath ?? picked?.name ?? (project?.title ?? 'video'),
+      fps: fps,
+      hasAudio: _hasAudioTrack,
+    );
+  }
+
+  Future<ExportResult> exportVideo({int fps = 30}) async {
+    final picked = _media;
+    final plan = buildExportPlan(fps: fps);
+    if (picked == null) {
+      return const ExportResult(
+        ok: false,
+        message: 'مفيش فيديو مستورد في المشروع ده، فمفيش حاجة تتصدر.',
+      );
+    }
+    if (plan.isEmpty) {
+      return const ExportResult(
+        ok: false,
+        message: 'التايم لاين فاضي — مفيش مقاطع تتصدر.',
+      );
+    }
+
     _isExporting = true;
     _exportProgress = 0.0;
     notifyListeners();
 
-    for (int i = 1; i <= 20; i++) {
-      await Future.delayed(const Duration(milliseconds: 90));
-      _exportProgress = i / 20.0;
-      notifyListeners();
-    }
+    final stem = picked.name.contains('.')
+        ? picked.name.substring(0, picked.name.lastIndexOf('.'))
+        : picked.name;
+
+    final result = await runExport(
+      plan: plan,
+      inputPath: picked.filePath ?? picked.name,
+      outputName: '$stem-qessa.mp4',
+      onProgress: (p) {
+        _exportProgress = p;
+        notifyListeners();
+      },
+    );
 
     _isExporting = false;
     notifyListeners();
+    return result;
   }
 
   @override
   void dispose() {
     _playTimer?.cancel();
+    _syncTimer?.cancel();
+    _player?.removeListener(_onPlayerChanged);
+    _player?.dispose();
+    _player = null;
     super.dispose();
   }
 }

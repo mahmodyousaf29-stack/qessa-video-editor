@@ -1,4 +1,5 @@
 import '../models/editor_models.dart';
+import 'silence_detector.dart';
 
 class AiExecutionResult {
   const AiExecutionResult({
@@ -15,11 +16,16 @@ class AiExecutionResult {
 /// محرك ذكاء اصطناعي محلي ومجاني بالكامل يحول الأوامر العربية والإنجليزية
 /// إلى تعديلات مباشرة على التايم لاين (مشابه لوكيل EditFast).
 class AiCommandEngine {
-  static AiExecutionResult executeCommand(VideoProject project, String rawPrompt) {
+  static AiExecutionResult executeCommand(
+    VideoProject project,
+    String rawPrompt, {
+    SilenceAnalysis? audioAnalysis,
+  }) {
     final prompt = rawPrompt.trim().toLowerCase();
     var clips = List<TimelineClip>.from(project.clips);
     var ratio = project.aspectRatio;
     final actions = <String>[];
+    final notes = <String>[];
     int idCounter = DateTime.now().millisecondsSinceEpoch;
 
     String nextId(String prefix) {
@@ -27,27 +33,41 @@ class AiCommandEngine {
       return '${prefix}_$idCounter';
     }
 
-    // 1. إزالة السكتات / الصمت
+    // 1. إزالة السكتات / الصمت — على أساس الصوت اللي اتحلل فعلاً
     if (_matchesAny(prompt, ['سكت', 'صمت', 'فراغ', 'pause', 'silence', 'cut dead'])) {
-      final beforeCount = clips.length;
-      final nonSilence = clips.where((c) => !c.isSilence).toList();
-      if (nonSilence.length < beforeCount) {
-        // إعادة ترتيب مقاطع الفيديو بدون فراغات (Ripple Delete)
-        final videoClips = nonSilence.where((c) => c.trackType == TrackType.video).toList()
-          ..sort((a, b) => a.startSec.compareTo(b.startSec));
+      final analysis = audioAnalysis;
+      if (analysis == null) {
+        notes.add('مقدرتش أشيل السكتات: الصوت لسه مااتحللش');
+      } else if (analysis.silences.isEmpty) {
+        notes.add('اتحلل الصوت: مفيش سكتات أطول من 0.35 ثانية');
+      } else {
+        // Rebuild the video track from the parts that are not silence.
+        final rebuilt = <TimelineClip>[];
         double cursor = 0.0;
-        final compactedVideos = <TimelineClip>[];
-        for (final vc in videoClips) {
-          compactedVideos.add(vc.copyWith(startSec: cursor));
-          cursor += vc.durationSec;
+        var index = 0;
+        for (final range in analysis.keptRanges) {
+          index++;
+          rebuilt.add(
+            TimelineClip(
+              id: nextId('seg'),
+              title: 'مقطع $index',
+              trackType: TrackType.video,
+              startSec: cursor,
+              durationSec: range.durationSec,
+              sourceStartSec: range.startSec,
+            ),
+          );
+          cursor += range.durationSec;
         }
         clips = [
-          ...compactedVideos,
-          ...nonSilence.where((c) => c.trackType != TrackType.video),
+          ...rebuilt,
+          ...clips.where((c) => c.trackType != TrackType.video),
         ];
-        actions.add('إزالة ${beforeCount - nonSilence.length} فواصل صمت وضغط التايم لاين');
-      } else {
-        actions.add('فحص الصوت: لم يتم العثور على سكتات طويلة إضافية');
+        actions.add(
+          'إزالة ${analysis.silences.length} سكتة '
+          '(${analysis.silenceDurationSec.toStringAsFixed(1)} ثانية) — '
+          'المدة بقت ${cursor.toStringAsFixed(1)} ثانية',
+        );
       }
     }
 
@@ -194,7 +214,9 @@ class AiCommandEngine {
 
     return AiExecutionResult(
       updatedProject: updated,
-      replyText: 'تم تنفيذ التعديلات على التايم لاين بنجاح ✨',
+      replyText: notes.isEmpty
+          ? 'تم تنفيذ التعديلات على التايم لاين بنجاح ✨'
+          : notes.join('\n'),
       appliedActions: actions,
     );
   }

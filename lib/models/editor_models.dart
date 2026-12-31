@@ -30,6 +30,7 @@ class TimelineClip {
     required this.trackType,
     required this.startSec,
     required this.durationSec,
+    this.sourceStartSec = 0.0,
     this.speed = 1.0,
     this.volume = 1.0,
     this.isMuted = false,
@@ -49,6 +50,11 @@ class TimelineClip {
   final TrackType trackType;
   final double startSec;
   final double durationSec;
+
+  /// Where this clip starts inside the source file. Timeline time and source
+  /// time differ as soon as something is cut out, so every clip carries both.
+  final double sourceStartSec;
+
   final double speed;
   final double volume;
   final bool isMuted;
@@ -70,6 +76,7 @@ class TimelineClip {
     TrackType? trackType,
     double? startSec,
     double? durationSec,
+    double? sourceStartSec,
     double? speed,
     double? volume,
     bool? isMuted,
@@ -89,6 +96,7 @@ class TimelineClip {
       trackType: trackType ?? this.trackType,
       startSec: startSec ?? this.startSec,
       durationSec: durationSec ?? this.durationSec,
+      sourceStartSec: sourceStartSec ?? this.sourceStartSec,
       speed: speed ?? this.speed,
       volume: volume ?? this.volume,
       isMuted: isMuted ?? this.isMuted,

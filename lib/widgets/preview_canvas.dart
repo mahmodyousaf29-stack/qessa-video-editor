@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:video_player/video_player.dart';
+
 import '../models/editor_models.dart';
 import '../state/editor_controller.dart';
 import '../theme/app_theme.dart';
@@ -41,7 +43,7 @@ class PreviewCanvas extends StatelessWidget {
                 aspectRatio: project.aspectRatio.ratio,
                 child: Container(
                   decoration: BoxDecoration(
-                    gradient: _backgroundForFilter(activeVideo?.filterName),
+                    color: Colors.black,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: AppTheme.border, width: 1.5),
                     boxShadow: [
@@ -55,59 +57,29 @@ class PreviewCanvas extends StatelessWidget {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(11),
                     child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        // محتوى المعاينة
-                        Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Padding(
-                              padding: const EdgeInsets.all(8.0),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    activeVideo?.isSilence == true
-                                        ? Icons.volume_off_rounded
-                                        : Icons.videocam_rounded,
-                                    size: 44,
-                                    color: Colors.white.withValues(alpha: 0.85),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    activeVideo?.title ?? 'لا يوجد مقطع عند هذا التوقيت',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  if (activeVideo?.filterName != null) ...[
-                                    const SizedBox(height: 6),
-                                    _BadgeChip(
-                                      label: 'فلتر: ${activeVideo!.filterName}',
-                                      color: AppTheme.accentCyan,
-                                    ),
-                                  ],
-                                  if (activeVideo?.voiceCleaned == true) ...[
-                                    const SizedBox(height: 4),
-                                    const _BadgeChip(
-                                      label: 'صوت ستوديو ✨',
-                                      color: AppTheme.accentGreen,
-                                    ),
-                                  ],
-                                ],
-                              ),
+                        if (controller.hasVideo)
+                          _VideoSurface(controller: controller)
+                        else
+                          _Placeholder(controller: controller, clip: activeVideo),
+
+                        // لون الفلتر
+                        if (activeVideo?.filterName != null)
+                          IgnorePointer(
+                            child: Container(
+                              color: _filterTint(activeVideo!.filterName!)
+                                  .withValues(alpha: 0.16),
                             ),
                           ),
-                        ),
 
                         // شارة المقاس
                         Positioned(
                           top: 8,
                           right: 8,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.55),
                               borderRadius: BorderRadius.circular(8),
@@ -127,7 +99,8 @@ class PreviewCanvas extends StatelessWidget {
                             right: 12,
                             child: Center(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
                                 decoration: BoxDecoration(
                                   gradient: const LinearGradient(
                                     colors: [AppTheme.primary, AppTheme.accentPink],
@@ -143,11 +116,13 @@ class PreviewCanvas extends StatelessWidget {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.notifications_active, size: 14, color: Colors.white),
+                                    const Icon(Icons.notifications_active,
+                                        size: 14, color: Colors.white),
                                     const SizedBox(width: 6),
                                     Flexible(
                                       child: Text(
-                                        activeMotion.motionTemplate ?? activeMotion.title,
+                                        activeMotion.motionTemplate ??
+                                            activeMotion.title,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
                                           color: Colors.white,
@@ -170,7 +145,8 @@ class PreviewCanvas extends StatelessWidget {
                             right: 10,
                             child: Center(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: Colors.black.withValues(alpha: 0.78),
                                   borderRadius: BorderRadius.circular(8),
@@ -220,7 +196,9 @@ class PreviewCanvas extends StatelessWidget {
                 onPressed: controller.togglePlay,
                 style: IconButton.styleFrom(backgroundColor: AppTheme.primary),
                 icon: Icon(
-                  controller.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  controller.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
                   color: Colors.white,
                 ),
                 tooltip: controller.isPlaying ? 'إيقاف مؤقت' : 'تشغيل',
@@ -235,7 +213,6 @@ class PreviewCanvas extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              // اختيار المقاس السريع
               DropdownButtonHideUnderline(
                 child: DropdownButton<AspectRatioPreset>(
                   value: project.aspectRatio,
@@ -260,33 +237,17 @@ class PreviewCanvas extends StatelessWidget {
     );
   }
 
-  LinearGradient _backgroundForFilter(String? filterName) {
-    if (filterName == 'سينمائي دافئ') {
-      return const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF451A03), Color(0xFF1E293B)],
-      );
+  Color _filterTint(String filterName) {
+    switch (filterName) {
+      case 'سينمائي دافئ':
+        return const Color(0xFFF59E0B);
+      case 'نيون سايبر':
+        return const Color(0xFF00D2FF);
+      case 'أبيض وأسود كلاسيك':
+        return const Color(0xFF9CA3AF);
+      default:
+        return const Color(0xFF7C5CFF);
     }
-    if (filterName == 'نيون سايبر') {
-      return const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF311042), Color(0xFF0E4A67)],
-      );
-    }
-    if (filterName == 'أبيض وأسود كلاسيك') {
-      return const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color(0xFF374151), Color(0xFF111827)],
-      );
-    }
-    return const LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      colors: [Color(0xFF1E1B4B), Color(0xFF0F172A)],
-    );
   }
 
   String _formatSec(double sec) {
@@ -298,23 +259,92 @@ class PreviewCanvas extends StatelessWidget {
   }
 }
 
-class _BadgeChip extends StatelessWidget {
-  const _BadgeChip({required this.label, required this.color});
-  final String label;
-  final Color color;
+/// The real thing: frames from the imported file.
+class _VideoSurface extends StatelessWidget {
+  const _VideoSurface({required this.controller});
+
+  final EditorController controller;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.2),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.6)),
+    final player = controller.videoPlayer!;
+    final size = player.value.size;
+    final width = size.width > 0 ? size.width : 16.0;
+    final height = size.height > 0 ? size.height : 9.0;
+
+    return ColoredBox(
+      color: Colors.black,
+      child: FittedBox(
+        fit: BoxFit.contain,
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: VideoPlayer(player),
+        ),
       ),
-      child: Text(
-        label,
-        style: TextStyle(fontSize: 10, color: color, fontWeight: FontWeight.w600),
+    );
+  }
+}
+
+class _Placeholder extends StatelessWidget {
+  const _Placeholder({required this.controller, this.clip});
+
+  final EditorController controller;
+  final TimelineClip? clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasMediaError = controller.mediaError != null;
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF1E1B4B), Color(0xFF0F172A)],
+        ),
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                hasMediaError ? Icons.error_outline : Icons.videocam_off_rounded,
+                size: 40,
+                color: Colors.white.withValues(alpha: 0.8),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                hasMediaError
+                    ? controller.mediaError!
+                    : 'مفيش فيديو في المشروع ده — استورد فيديو من جهازك.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: controller.importVideo,
+                icon: const Icon(Icons.video_file_rounded, size: 16),
+                label: const Text('استيراد فيديو', style: TextStyle(fontSize: 12)),
+              ),
+              if (clip != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'المقطع التجريبي: ${clip!.title}',
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ],
+            ),
+          ),
+        ),
       ),
     );
   }

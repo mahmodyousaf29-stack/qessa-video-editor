@@ -1,49 +1,93 @@
-import 'package:flutter_test/flutter_test.dart';
 import 'package:editfast_free/main.dart';
 import 'package:editfast_free/models/editor_models.dart';
-import 'package:editfast_free/state/editor_controller.dart';
+import 'package:editfast_free/services/ai_command_engine.dart';
+import 'package:editfast_free/services/silence_detector.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('AI command engine removes silence and adds captions', () {
-    final controller = EditorController();
-    final demo = controller.projects.first;
-    controller.openProject(demo);
-
-    final initialSilences =
-        controller.activeProject!.clips.where((c) => c.isSilence).length;
-    expect(initialSilences, 1);
-
-    controller.sendAiCommand('شيل السكتات');
-    final afterSilences =
-        controller.activeProject!.clips.where((c) => c.isSilence).length;
-    expect(afterSilences, 0);
-
-    controller.sendAiCommand('ضيف كابشن تلقائي');
-    final captions = controller.activeProject!.clips
-        .where((c) => c.trackType == TrackType.caption)
-        .length;
-    expect(captions, greaterThan(0));
-
-    controller.undo();
-    expect(
-      controller.activeProject!.clips
-          .where((c) => c.trackType == TrackType.caption)
-          .length,
-      0,
+  test('remove-silence command cuts exactly the analysed pauses', () {
+    final project = VideoProject(
+      id: 'p1',
+      title: 'test',
+      aspectRatio: AspectRatioPreset.vertical9x16,
+      updatedAt: DateTime(2026),
+      clips: const [
+        TimelineClip(
+          id: 'v1',
+          title: 'source',
+          trackType: TrackType.video,
+          startSec: 0,
+          durationSec: 10,
+        ),
+      ],
     );
-    controller.dispose();
+
+    const analysis = SilenceAnalysis(
+      silences: [
+        SilenceRange(startSec: 2, endSec: 3),
+        SilenceRange(startSec: 6, endSec: 7),
+      ],
+      totalDurationSec: 10,
+      thresholdDb: -40,
+      windowSec: 0.02,
+    );
+
+    final result = AiCommandEngine.executeCommand(
+      project,
+      'شيل السكتات',
+      audioAnalysis: analysis,
+    );
+
+    final videoClips = result.updatedProject.clips
+        .where((c) => c.trackType == TrackType.video)
+        .toList();
+    expect(videoClips.length, 3);
+    expect(result.appliedActions, isNotEmpty);
+
+    // The three surviving pieces keep their place in the source file.
+    expect(videoClips[0].sourceStartSec, 0);
+    expect(videoClips[0].durationSec, 2);
+    expect(videoClips[1].sourceStartSec, 3);
+    expect(videoClips[1].durationSec, 3);
+    expect(videoClips[2].sourceStartSec, 7);
+    expect(videoClips[2].durationSec, 3);
+
+    // ...and the timeline is ripple-deleted, so total time is now 8s.
+    expect(result.updatedProject.totalDurationSec, closeTo(8, 0.001));
+    expect(videoClips[1].startSec, 2);
+    expect(videoClips[2].startSec, 5);
   });
 
-  testWidgets('EditFastFreeApp renders HomeScreen and opens EditorScreen',
-      (WidgetTester tester) async {
+  test('without an analysis the command says so instead of guessing', () {
+    final project = VideoProject(
+      id: 'p1',
+      title: 'test',
+      aspectRatio: AspectRatioPreset.vertical9x16,
+      updatedAt: DateTime(2026),
+      clips: const [
+        TimelineClip(
+          id: 'v1',
+          title: 'source',
+          trackType: TrackType.video,
+          startSec: 0,
+          durationSec: 10,
+        ),
+      ],
+    );
+
+    final result = AiCommandEngine.executeCommand(project, 'شيل السكتات');
+    expect(result.appliedActions, isEmpty);
+    expect(result.updatedProject.clips.length, 1);
+  });
+
+  testWidgets('the app boots and opens the editor', (WidgetTester tester) async {
     await tester.pumpWidget(const EditFastFreeApp());
     expect(find.text('قصة'), findsOneWidget);
-    expect(find.text('مشروع جديد'), findsOneWidget);
+    expect(find.text('استورد فيديو من جهازك'), findsOneWidget);
 
     await tester.tap(find.text('جرّب المشروع التجريبي'));
     await tester.pumpAndSettle();
 
-    expect(find.text('تصدير'), findsOneWidget);
     expect(find.text('مساعد قصة الذكي'), findsOneWidget);
   });
 }

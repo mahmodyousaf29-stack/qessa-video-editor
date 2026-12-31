@@ -1,9 +1,14 @@
 import 'package:material_ui/material_ui.dart';
+
+import 'media/video_backend.dart';
 import 'screens/home_screen.dart';
 import 'state/editor_controller.dart';
 import 'theme/app_theme.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Windows needs its own video player plugin registered; web does nothing here.
+  configureVideoBackend();
   runApp(const EditFastFreeApp());
 }
 

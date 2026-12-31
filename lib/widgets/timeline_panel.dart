@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/editor_models.dart';
+import '../services/silence_detector.dart';
 import '../state/editor_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -77,6 +78,8 @@ class TimelinePanel extends StatelessWidget {
                     ),
                   ),
                   const Icon(Icons.zoom_in_rounded, size: 16, color: AppTheme.textMuted),
+                  const SizedBox(width: 12),
+                  _AudioStatusChip(controller: controller),
                 ],
               ),
             ),
@@ -104,6 +107,12 @@ class TimelinePanel extends StatelessWidget {
                             // مسطرة الوقت
                             _TimeRuler(totalSec: totalSec, pps: pps),
                             const Divider(height: 1),
+                            if (controller.analysis != null &&
+                                controller.analysis!.silences.isNotEmpty)
+                              _SilenceLane(
+                                analysis: controller.analysis!,
+                                pps: pps,
+                              ),
                             ...TrackType.values.map(
                               (track) => _TrackRow(
                                 track: track,
@@ -272,6 +281,89 @@ class _TrackRow extends StatelessWidget {
           }),
         ],
       ),
+    );
+  }
+}
+
+/// الشريط اللي بيوضح السكتات اللي اتلقت في الصوت فعلاً.
+class _SilenceLane extends StatelessWidget {
+  const _SilenceLane({required this.analysis, required this.pps});
+
+  final SilenceAnalysis analysis;
+  final double pps;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 26,
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: AppTheme.border, width: 0.6)),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            right: 8,
+            top: 6,
+            child: IgnorePointer(
+              child: Text(
+                'سكتات مكتشفة (${analysis.silences.length})',
+                style: const TextStyle(fontSize: 10, color: AppTheme.danger),
+              ),
+            ),
+          ),
+          ...analysis.silences.map(
+            (s) => Positioned(
+              left: s.startSec * pps,
+              top: 5,
+              width: (s.durationSec * pps).clamp(4.0, 4000.0),
+              height: 16,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.danger.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AudioStatusChip extends StatelessWidget {
+  const _AudioStatusChip({required this.controller});
+
+  final EditorController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final String label;
+    final Color color;
+    if (controller.isAnalyzing) {
+      label = 'بحلل الصوت...';
+      color = AppTheme.accentAmber;
+    } else if (controller.analysis != null) {
+      final a = controller.analysis!;
+      label =
+          'الصوت اتحلل: ${a.silences.length} سكتة / ${a.silenceDurationSec.toStringAsFixed(1)}ث';
+      color = AppTheme.accentGreen;
+    } else if (controller.analysisError != null) {
+      label = 'تحليل الصوت مش متاح';
+      color = AppTheme.danger;
+    } else {
+      label = 'الصوت لسه مااتحللش';
+      color = AppTheme.textMuted;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(label, style: TextStyle(fontSize: 10.5, color: color)),
     );
   }
 }

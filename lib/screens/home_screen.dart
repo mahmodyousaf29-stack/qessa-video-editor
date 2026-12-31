@@ -55,6 +55,14 @@ class HomeScreen extends StatelessWidget {
             ),
             actions: [
               Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: FilledButton.tonalIcon(
+                  onPressed: () => _importAndOpen(context),
+                  icon: const Icon(Icons.video_file_rounded, size: 18),
+                  label: const Text('استورد فيديو'),
+                ),
+              ),
+              Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: FilledButton.icon(
                   onPressed: () => _showNewProjectDialog(context),
@@ -101,9 +109,14 @@ class HomeScreen extends StatelessWidget {
                       runSpacing: 10,
                       children: [
                         FilledButton.icon(
+                          onPressed: () => _importAndOpen(context),
+                          icon: const Icon(Icons.video_file_rounded),
+                          label: const Text('استورد فيديو من جهازك'),
+                        ),
+                        FilledButton.tonalIcon(
                           onPressed: () => _showNewProjectDialog(context),
                           icon: const Icon(Icons.video_call_rounded),
-                          label: const Text('ابدأ مشروع فيديو جديد'),
+                          label: const Text('ابدأ مشروع فاضي'),
                         ),
                         OutlinedButton.icon(
                           onPressed: () {
@@ -237,6 +250,18 @@ class HomeScreen extends StatelessWidget {
   ) {
     final proj = controller.createNewProject(title: title, aspectRatio: ratio);
     _openEditor(context, proj);
+  }
+
+  Future<void> _importAndOpen(BuildContext context) async {
+    await controller.importVideo();
+    if (!context.mounted) return;
+    if (controller.hasVideo) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => EditorScreen(controller: controller),
+        ),
+      );
+    }
   }
 
   void _openEditor(BuildContext context, VideoProject project) {
