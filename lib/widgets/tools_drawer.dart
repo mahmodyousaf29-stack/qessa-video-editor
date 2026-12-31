@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/editor_models.dart';
+import '../services/app_settings.dart';
 import '../state/editor_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -130,9 +131,72 @@ class _ToolsDrawerState extends State<ToolsDrawer> with SingleTickerProviderStat
   }
 
   Widget _buildCaptionsTab() {
+    final selected = widget.controller.selectedClip;
+    final selectedCaption = selected != null && selected.trackType == TrackType.caption
+        ? selected
+        : null;
     return ListView(
       padding: const EdgeInsets.all(10),
       children: [
+        FilledButton.icon(
+          onPressed: widget.controller.isCaptioning
+              ? null
+              : () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  final message = await widget.controller.autoCaptions();
+                  messenger.showSnackBar(
+                    SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
+                  );
+                },
+          icon: const Icon(Icons.auto_awesome, size: 16),
+          label: Text(
+            widget.controller.isCaptioning
+                ? 'بحلل الصوت...'
+                : 'كابشن تلقائي من الصوت',
+            style: const TextStyle(fontSize: 12.5),
+          ),
+        ),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'بيحتاج مفتاح Groq مجاني + نت. مش بيخمّن كلام.',
+                style: TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _showCaptionKeyDialog(context),
+              child: const Text('مفتاح الكابشن', style: TextStyle(fontSize: 11)),
+            ),
+          ],
+        ),
+        const Divider(),
+        if (selectedCaption != null) ...[
+          Text(
+            'تعديل الكابشن المحدد',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 6),
+          TextFormField(
+            key: ValueKey(selectedCaption.id),
+            initialValue: selectedCaption.captionText ?? selectedCaption.title,
+            style: const TextStyle(fontSize: 12.5),
+            maxLines: 2,
+            decoration: const InputDecoration(
+              hintText: 'نص الكابشن',
+              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+            onFieldSubmitted: (value) => widget.controller.updateSelectedClip(
+              captionText: value.trim().isEmpty ? null : value.trim(),
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'اكتب ودوس Enter — التعديل بيتحفظ في التايم لاين وفي التصدير.',
+            style: TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+          ),
+          const Divider(),
+        ],
         Row(
           children: [
             Expanded(
@@ -175,6 +239,49 @@ class _ToolsDrawerState extends State<ToolsDrawer> with SingleTickerProviderStat
     );
   }
 
+  Future<void> _showCaptionKeyDialog(BuildContext context) async {
+    final existing = await AppSettings.groqKey();
+    final controller = TextEditingController(text: existing ?? '');
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('مفتاح الكابشن (Groq)', style: TextStyle(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'اعمل مفتاح مجاني من console.groq.com والصقه هنا. بيتحفظ على جهازك '
+              'ومش بيتبعت لحاجة غير خدمة الكابشن نفسها.',
+              style: TextStyle(fontSize: 11.5, height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              style: const TextStyle(fontSize: 12.5),
+              decoration: const InputDecoration(labelText: 'gsk_...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await AppSettings.setGroqKey(controller.text);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildManualControlsTab() {
     final clip = widget.controller.selectedClip;
     if (clip == null) {
@@ -205,6 +312,17 @@ class _ToolsDrawerState extends State<ToolsDrawer> with SingleTickerProviderStat
           max: 3.0,
           divisions: 10,
           onChanged: (v) => widget.controller.updateSelectedClip(speed: v),
+        ),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('عكس المقطع (Reverse)', style: TextStyle(fontSize: 12.5)),
+          subtitle: const Text(
+            'بيتعمل وقت التصدير على الكمبيوتر',
+            style: TextStyle(fontSize: 10.5),
+          ),
+          value: clip.reversed,
+          onChanged: (_) => widget.controller.toggleSelectedReversed(),
         ),
         Text('مستوى الصوت: ${(clip.volume * 100).round()}%', style: const TextStyle(fontSize: 12)),
         Slider(

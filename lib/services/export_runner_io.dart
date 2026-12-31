@@ -34,6 +34,15 @@ Future<ExportResult> runExport({
 
   // Android has no ffmpeg: cut with MediaMuxer instead.
   if (Platform.isAndroid) {
+    if (plan.hasEffects) {
+      return const ExportResult(
+        ok: false,
+        message: 'التصدير على الموبايل بيعمل قص بس. الفلاتر والسرعة والعكس '
+            'والانتقالات والكابشنز محتاجة إعادة ترميز الفيديو، ودي لسه مش متاحة '
+            'على الموبايل في النسخة دي. صدّر من نسخة الكمبيوتر ومعاها ffmpeg '
+            'علشان تطلع الفيديو بكل التعديلات.',
+      );
+    }
     try {
       final cut = await cutOnAndroid(
         path: inputPath,

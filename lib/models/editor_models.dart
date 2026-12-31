@@ -23,6 +23,18 @@ enum TrackType {
   final Color color;
 }
 
+enum ExportQuality {
+  p720('720p', 720, 1280, 23),
+  p1080('1080p', 1080, 1920, 21),
+  source('دقة الفيديو الأصلي', 0, 0, 20);
+
+  const ExportQuality(this.label, this.width, this.height, this.crf);
+  final String label;
+  final int width;
+  final int height;
+  final int crf;
+}
+
 class TimelineClip {
   const TimelineClip({
     required this.id,
@@ -40,6 +52,7 @@ class TimelineClip {
     this.captionStyle = 'عصري جريء',
     this.motionTemplate,
     this.isSilence = false,
+    this.reversed = false,
     this.voiceCleaned = false,
     this.chromaKeyEnabled = false,
     this.stabilized = false,
@@ -64,6 +77,7 @@ class TimelineClip {
   final String captionStyle;
   final String? motionTemplate;
   final bool isSilence;
+  final bool reversed;
   final bool voiceCleaned;
   final bool chromaKeyEnabled;
   final bool stabilized;
@@ -86,6 +100,7 @@ class TimelineClip {
     String? captionStyle,
     String? motionTemplate,
     bool? isSilence,
+    bool? reversed,
     bool? voiceCleaned,
     bool? chromaKeyEnabled,
     bool? stabilized,
@@ -106,6 +121,7 @@ class TimelineClip {
       captionStyle: captionStyle ?? this.captionStyle,
       motionTemplate: motionTemplate ?? this.motionTemplate,
       isSilence: isSilence ?? this.isSilence,
+      reversed: reversed ?? this.reversed,
       voiceCleaned: voiceCleaned ?? this.voiceCleaned,
       chromaKeyEnabled: chromaKeyEnabled ?? this.chromaKeyEnabled,
       stabilized: stabilized ?? this.stabilized,
@@ -137,6 +153,8 @@ class VideoProject {
     required this.clips,
     required this.updatedAt,
     this.sourceFilePath,
+    this.exportQuality = ExportQuality.p1080,
+    this.transitionSec = 0.4,
   });
 
   final String id;
@@ -145,6 +163,8 @@ class VideoProject {
   final List<TimelineClip> clips;
   final DateTime updatedAt;
   final String? sourceFilePath;
+  final ExportQuality exportQuality;
+  final double transitionSec;
 
   double get totalDurationSec {
     if (clips.isEmpty) return 15.0;
@@ -162,6 +182,8 @@ class VideoProject {
     List<TimelineClip>? clips,
     DateTime? updatedAt,
     String? sourceFilePath,
+    ExportQuality? exportQuality,
+    double? transitionSec,
   }) {
     return VideoProject(
       id: id ?? this.id,
@@ -170,6 +192,8 @@ class VideoProject {
       clips: clips ?? this.clips,
       updatedAt: updatedAt ?? this.updatedAt,
       sourceFilePath: sourceFilePath ?? this.sourceFilePath,
+      exportQuality: exportQuality ?? this.exportQuality,
+      transitionSec: transitionSec ?? this.transitionSec,
     );
   }
 }

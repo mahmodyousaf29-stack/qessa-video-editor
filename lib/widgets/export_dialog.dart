@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/editor_models.dart';
 import '../services/export_result.dart';
 import '../services/file_saver.dart';
 import '../state/editor_controller.dart';
@@ -91,6 +92,20 @@ class _ExportDialogState extends State<ExportDialog> {
                   value: plan.hasAudio ? 'متضمن' : 'الفيديو من غير صوت',
                 ),
                 const SizedBox(height: 12),
+                DropdownButtonFormField<ExportQuality>(
+                  initialValue: controller.activeProject?.exportQuality ??
+                      ExportQuality.p1080,
+                  decoration: const InputDecoration(labelText: 'جودة التصدير'),
+                  items: ExportQuality.values
+                      .map((q) => DropdownMenuItem(value: q, child: Text(q.label)))
+                      .toList(),
+                  onChanged: isExporting
+                      ? null
+                      : (v) {
+                          if (v != null) controller.setExportQuality(v);
+                        },
+                ),
+                const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   initialValue: _fps,
                   decoration: const InputDecoration(labelText: 'معدل الإطارات'),
@@ -99,6 +114,10 @@ class _ExportDialogState extends State<ExportDialog> {
                     DropdownMenuItem(value: 60, child: Text('60 FPS')),
                   ],
                   onChanged: isExporting ? null : (v) => setState(() => _fps = v!),
+                ),
+                _InfoRow(
+                  label: 'الكابشنز المحروقة',
+                  value: '${plan.captions.length} سطر',
                 ),
                 if (isExporting || result != null) ...[
                   const SizedBox(height: 16),

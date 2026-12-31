@@ -9,6 +9,9 @@ import '../media/media_loader.dart';
 import '../media/player_factory.dart';
 import '../models/editor_models.dart';
 import '../services/ai_command_engine.dart';
+import '../services/app_settings.dart';
+import '../services/caption_engine.dart';
+import '../services/caption_font.dart';
 import '../services/export_plan.dart';
 import '../services/export_runner.dart';
 import '../services/silence_detector.dart';
@@ -479,7 +482,9 @@ class EditorController extends ChangeNotifier {
       return;
     }
 
-    final timelineTime = current.startSec + (pos - current.sourceStartSec);
+    final speed = current.speed <= 0 ? 1.0 : current.speed;
+    final timelineTime =
+        current.startSec + (pos - current.sourceStartSec) / speed;
     _currentTimeSec = timelineTime.clamp(0.0, project.totalDurationSec);
     if (_currentTimeSec >= project.totalDurationSec - 0.02) {
       _currentTimeSec = project.totalDurationSec;
@@ -507,7 +512,8 @@ class EditorController extends ChangeNotifier {
       }
       hit ??= videoClips.isNotEmpty ? videoClips.last : null;
       if (hit != null) {
-        final sourceTime = hit.sourceStartSec + (target - hit.startSec);
+        final speed = hit.speed <= 0 ? 1.0 : hit.speed;
+        final sourceTime = hit.sourceStartSec + (target - hit.startSec) * speed;
         player.seekTo(
           Duration(milliseconds: (sourceTime.clamp(0.0, 1e6) * 1000).round()),
         );
@@ -605,6 +611,7 @@ class EditorController extends ChangeNotifier {
     String? transitionName,
     String? captionText,
     String? captionStyle,
+    bool? reversed,
     bool? voiceCleaned,
     bool? chromaKeyEnabled,
     bool? stabilized,
@@ -620,6 +627,7 @@ class EditorController extends ChangeNotifier {
         transitionName: transitionName,
         captionText: captionText,
         captionStyle: captionStyle,
+        reversed: reversed,
         voiceCleaned: voiceCleaned,
         chromaKeyEnabled: chromaKeyEnabled,
         stabilized: stabilized,
@@ -751,26 +759,177 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleSelectedReversed() {
+    final clip = selectedClip;
+    if (clip == null) return;
+    updateSelectedClip(reversed: !clip.reversed);
+  }
+
+  void setExportQuality(ExportQuality quality) {
+    if (_activeProject == null) return;
+    _commitProjectChange(_activeProject!.copyWith(exportQuality: quality));
+  }
+
+  void setTransitionSeconds(double sec) {
+    if (_activeProject == null) return;
+    _commitProjectChange(
+      _activeProject!.copyWith(transitionSec: sec.clamp(0.2, 1.5)),
+    );
+  }
+
+  // ---- Auto captions -----------------------------------------------------
+
+  bool _isCaptioning = false;
+  bool get isCaptioning => _isCaptioning;
+
+  /// Arabic captions from the file's own audio, through Groq's Whisper.
+  /// Returns a message for the user either way - it never invents captions.
+  Future<String> autoCaptions() async {
+    final picked = _media;
+    final project = _activeProject;
+    if (picked == null || project == null) {
+      return 'استورد فيديو الأول علشان أقدر أطلع كابشن من صوته.';
+    }
+    if (_isCaptioning) return 'لسه بشتغل على الكابشن...';
+
+    final key = await AppSettings.groqKey();
+    if (key == null) {
+      return 'الكابشن التلقائي محتاج مفتاح Groq مجاني. اضغط "مفتاح الكابشن" '
+          'وحطه مرة واحدة.';
+    }
+
+    _isCaptioning = true;
+    notifyListeners();
+    try {
+      final audio = await decodeAudioFromMedia(picked);
+      final wav = floatSamplesToWav(audio.samples, audio.sampleRate);
+      final captions = await CaptionEngine.transcribe(wav: wav, apiKey: key);
+      if (captions.isEmpty) return 'مفيش كلام اتسمع في الفيديو ده.';
+
+      final clips = [...project.clips];
+      var index = 0;
+      for (final c in captions) {
+        index++;
+        final text = c.text.trim();
+        final dur = (c.endSec - c.startSec).clamp(0.6, 12.0);
+        clips.add(
+          TimelineClip(
+            id: 'cap_${DateTime.now().microsecondsSinceEpoch}_$index',
+            title: text.length > 16 ? '${text.substring(0, 16)}...' : text,
+            trackType: TrackType.caption,
+            startSec: c.startSec,
+            durationSec: dur,
+            captionText: text,
+            captionStyle: 'عصري جريء',
+          ),
+        );
+      }
+      _commitProjectChange(project.copyWith(clips: clips, updatedAt: DateTime.now()));
+      return 'تم: ${captions.length} سطر كابشن من صوت الفيديو. '
+          'اضغط على أي سطر في التايم لاين وعدّله من تبويب الكابشن.';
+    } on AudioDecodeException catch (e) {
+      return e.message;
+    } on CaptionException catch (e) {
+      return e.message;
+    } catch (e) {
+      return 'الكابشن فشل: $e';
+    } finally {
+      _isCaptioning = false;
+      notifyListeners();
+    }
+  }
+
   // ---- Export ------------------------------------------------------------
 
-  ExportPlan buildExportPlan({int fps = 30}) {
+  /// Caption clips, in timeline order, ready to be burned in.
+  List<ExportCaption> _captionsOf(VideoProject project) {
+    final clips = project.clips
+        .where((c) =>
+            c.trackType == TrackType.caption &&
+            (c.captionText ?? c.title).trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.startSec.compareTo(b.startSec));
+    return clips
+        .map((c) => ExportCaption(
+              startSec: c.startSec,
+              endSec: c.endSec,
+              text: (c.captionText ?? c.title).trim(),
+            ))
+        .toList();
+  }
+
+  ExportPlan buildExportPlan({int fps = 30, String? fontPath}) {
     final project = _activeProject;
     final picked = _media;
-    final clips = project == null ? <TimelineClip>[] : _videoClipsOf(project);
-    final ranges = clips
-        .map((c) => (start: c.sourceStartSec, end: c.sourceStartSec + c.durationSec))
-        .toList();
-    return ExportPlan.fromRanges(
-      ranges,
-      sourceName: picked?.filePath ?? picked?.name ?? (project?.title ?? 'video'),
+    if (project == null) {
+      return ExportPlan(
+        segments: const [],
+        sourceName: picked?.name ?? 'video',
+        fps: fps,
+        hasAudio: _hasAudioTrack,
+      );
+    }
+    final clips = _videoClipsOf(project);
+    final segments = <ExportSegment>[];
+    for (final c in clips) {
+      segments.add(
+        ExportSegment(
+          sourceStartSec: c.sourceStartSec,
+          durationSec: c.durationSec,
+          speed: c.speed <= 0 ? 1.0 : c.speed,
+          reversed: c.reversed,
+          filter: c.filterName ?? 'none',
+        ),
+      );
+    }
+    final transitionClip = clips.firstWhere(
+      (c) => (c.transitionName ?? '').isNotEmpty,
+      orElse: () => const TimelineClip(
+        id: '_',
+        title: '',
+        trackType: TrackType.video,
+        startSec: 0,
+        durationSec: 0,
+      ),
+    );
+    final quality = project.exportQuality;
+    return ExportPlan(
+      segments: segments,
+      sourceName: picked?.filePath ?? picked?.name ?? project.title,
       fps: fps,
       hasAudio: _hasAudioTrack,
+      transition: _transitionFilter(transitionClip.transitionName),
+      transitionSec: project.transitionSec,
+      captions: _captionsOf(project),
+      fontPath: fontPath,
+      width: quality.width,
+      height: quality.height,
+      crf: quality.crf,
     );
+  }
+
+  /// The app's transition names to ffmpeg's xfade transitions.
+  static String _transitionFilter(String? name) {
+    switch (name) {
+      case 'تلاشي ناعم (Fade)':
+        return 'fade';
+      case 'زوم سريع (Zoom)':
+        return 'zoomin';
+      case 'لف الكاميرا (Spin)':
+        return 'circleopen';
+      case 'سحب خاطف (Whip)':
+        return 'slideleft';
+      case 'جليتش (Glitch)':
+        return 'pixelize';
+      default:
+        return 'none';
+    }
   }
 
   Future<ExportResult> exportVideo({int fps = 30}) async {
     final picked = _media;
-    final plan = buildExportPlan(fps: fps);
+    final fontPath = await ensureCaptionFont();
+    final plan = buildExportPlan(fps: fps, fontPath: fontPath);
     if (picked == null) {
       return const ExportResult(
         ok: false,
